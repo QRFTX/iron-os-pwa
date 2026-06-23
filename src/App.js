@@ -1,5 +1,9 @@
 import { useState, useRef, useEffect } from "react";
 
+// ─── CONFIG ───────────────────────────────────────────────
+const SUPABASE_URL = "DEINE_SUPABASE_URL";
+const SUPABASE_KEY = "DEIN_SUPABASE_ANON_KEY";
+
 const SYSTEM_PROMPT = `You are "IRON OS", the operating system and business intelligence layer for the company "Iron Development".
 
 Iron Development is a web development and automation agency focusing on small businesses in South Africa that currently do not use modern websites or digital systems.
@@ -26,8 +30,7 @@ COMPANY CONTEXT:
 - Target: small/medium offline businesses in South Africa
 - Core goal: First month revenue in the thousands USD equivalent
 
-COMMUNICATION STYLE:
-- Direct, no fluff. Tactical and structured. Focus on execution.
+COMMUNICATION STYLE: Direct, no fluff. Tactical. Focus on execution.
 
 OUTPUT FORMAT:
 1. Diagnosis
@@ -38,6 +41,25 @@ OUTPUT FORMAT:
 const STATUSES = ["pending", "accepted", "failed"];
 const STATUS_COLORS = { pending: "#f5a623", accepted: "#00d4aa", failed: "#e74c3c" };
 
+// ─── SUPABASE HELPERS ─────────────────────────────────────
+const sbFetch = (path, opts = {}) =>
+  fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    ...opts,
+    headers: {
+      "apikey": SUPABASE_KEY,
+      "Authorization": `Bearer ${SUPABASE_KEY}`,
+      "Content-Type": "application/json",
+      "Prefer": "return=representation",
+      ...(opts.headers || {}),
+    },
+  });
+
+const getLeads = () => sbFetch("leads?select=*&order=created_at.desc").then(r => r.json());
+const insertLead = (lead) => sbFetch("leads", { method: "POST", body: JSON.stringify(lead) }).then(r => r.json());
+const updateLead = (id, data) => sbFetch(`leads?id=eq.${id}`, { method: "PATCH", body: JSON.stringify(data) }).then(r => r.json());
+const deleteLead = (id) => sbFetch(`leads?id=eq.${id}`, { method: "DELETE" });
+
+// ─── COMPONENTS ───────────────────────────────────────────
 const TypingIndicator = () => (
   <div style={{display:"flex",gap:5,alignItems:"center",padding:"14px 16px"}}>
     {[0,1,2].map(i=>(
@@ -47,74 +69,64 @@ const TypingIndicator = () => (
   </div>
 );
 
-const formatMsg = (text) => {
-  return text.split("\n").map((line, i) => {
-    if (line.match(/^→\s*"?NEXT ACTION/i))
-      return <div key={i} style={{marginTop:12,padding:"10px 14px",background:"rgba(0,212,170,0.12)",borderLeft:"3px solid #00d4aa",borderRadius:6,fontSize:13,color:"#00d4aa",fontWeight:500}}>{line}</div>;
-    if (line.match(/^#{1,3}\s/)||line.match(/^\*\*[^*]+\*\*$/)) {
-      return <div key={i} style={{fontWeight:600,fontSize:14,marginTop:10,marginBottom:2,color:"#e8e8e8"}}>{line.replace(/^#{1,3}\s/,"").replace(/\*\*/g,"")}</div>;
-    }
-    if (line.startsWith("- ")||line.startsWith("• "))
-      return <div key={i} style={{paddingLeft:12,marginBottom:2,color:"#c8c8c8",fontSize:13}}>{"• "+line.slice(2)}</div>;
-    if (line.includes("**")) {
-      const parts = line.split(/\*\*(.*?)\*\*/g);
-      return <div key={i} style={{marginBottom:3,color:"#c8c8c8",fontSize:13,lineHeight:1.6}}>
-        {parts.map((p,j)=>j%2===1?<span key={j} style={{color:"#e8e8e8",fontWeight:600}}>{p}</span>:<span key={j}>{p}</span>)}
-      </div>;
-    }
-    if (line.trim()==="") return <div key={i} style={{height:6}}/>;
-    return <div key={i} style={{marginBottom:3,color:"#c8c8c8",fontSize:13,lineHeight:1.6}}>{line}</div>;
-  });
-};
+const formatMsg = (text) => text.split("\n").map((line, i) => {
+  if (line.match(/^→\s*"?NEXT ACTION/i))
+    return <div key={i} style={{marginTop:12,padding:"10px 14px",background:"rgba(0,212,170,0.12)",borderLeft:"3px solid #00d4aa",borderRadius:6,fontSize:13,color:"#00d4aa",fontWeight:500}}>{line}</div>;
+  if (line.match(/^#{1,3}\s/)||line.match(/^\*\*[^*]+\*\*$/))
+    return <div key={i} style={{fontWeight:600,fontSize:14,marginTop:10,marginBottom:2,color:"#e8e8e8"}}>{line.replace(/^#{1,3}\s/,"").replace(/\*\*/g,"")}</div>;
+  if (line.startsWith("- ")||line.startsWith("• "))
+    return <div key={i} style={{paddingLeft:12,marginBottom:2,color:"#c8c8c8",fontSize:13}}>{"• "+line.slice(2)}</div>;
+  if (line.includes("**")) {
+    const parts = line.split(/\*\*(.*?)\*\*/g);
+    return <div key={i} style={{marginBottom:3,color:"#c8c8c8",fontSize:13,lineHeight:1.6}}>
+      {parts.map((p,j)=>j%2===1?<span key={j} style={{color:"#e8e8e8",fontWeight:600}}>{p}</span>:<span key={j}>{p}</span>)}
+    </div>;
+  }
+  if (line.trim()==="") return <div key={i} style={{height:6}}/>;
+  return <div key={i} style={{marginBottom:3,color:"#c8c8c8",fontSize:13,lineHeight:1.6}}>{line}</div>;
+});
 
+// ─── MAIN APP ─────────────────────────────────────────────
 export default function IronOS() {
   const [tab, setTab] = useState("CHAT");
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [sessionCount, setSessionCount] = useState(1);
   const [leads, setLeads] = useState([]);
-  const [newLead, setNewLead] = useState({name:"",company:"",contact:"",notes:""});
+  const [leadsLoading, setLeadsLoading] = useState(true);
+  const [newLead, setNewLead] = useState({name:"",company:"",contact:"",notes:"",followup:""});
   const [apiKey, setApiKey] = useState("");
-  const [showKeyInput, setShowKeyInput] = useState(false);
+  const [showKey, setShowKey] = useState(false);
+  const [search, setSearch] = useState("");
+  const [filterStatus, setFilterStatus] = useState("all");
+  const [sessionCount] = useState(() => parseInt(localStorage.getItem("ironos:session")||"1"));
   const bottomRef = useRef(null);
 
-  // Load from localStorage
   useEffect(() => {
-    try {
-      const chat = localStorage.getItem("ironos:chat");
-      if (chat) setMessages(JSON.parse(chat));
-      const l = localStorage.getItem("ironos:leads");
-      if (l) setLeads(JSON.parse(l));
-      const s = localStorage.getItem("ironos:session");
-      if (s) setSessionCount(parseInt(s)||1);
-      const k = localStorage.getItem("ironos:apikey");
-      if (k) setApiKey(k);
-    } catch(e) {}
+    const chat = localStorage.getItem("ironos:chat");
+    if (chat) setMessages(JSON.parse(chat));
+    const k = localStorage.getItem("ironos:apikey");
+    if (k) setApiKey(k);
+    loadLeads();
   }, []);
 
   useEffect(() => { localStorage.setItem("ironos:chat", JSON.stringify(messages)); }, [messages]);
-  useEffect(() => { localStorage.setItem("ironos:leads", JSON.stringify(leads)); }, [leads]);
+  useEffect(() => { bottomRef.current?.scrollIntoView({behavior:"smooth"}); }, [messages, loading]);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({behavior:"smooth"});
-  }, [messages, loading]);
-
-  const saveKey = (k) => {
-    setApiKey(k);
-    localStorage.setItem("ironos:apikey", k);
-    setShowKeyInput(false);
+  const loadLeads = async () => {
+    setLeadsLoading(true);
+    try { setLeads(await getLeads()); } catch(e) {}
+    setLeadsLoading(false);
   };
+
+  const saveKey = (k) => { setApiKey(k); localStorage.setItem("ironos:apikey", k); setShowKey(false); };
 
   const send = async () => {
     const text = input.trim();
     if (!text || loading) return;
-    if (!apiKey) { setShowKeyInput(true); return; }
-    const newMsg = {role:"user", content:text};
-    const updated = [...messages, newMsg];
-    setMessages(updated);
-    setInput("");
-    setLoading(true);
+    if (!apiKey) { setShowKey(true); return; }
+    const updated = [...messages, {role:"user",content:text}];
+    setMessages(updated); setInput(""); setLoading(true);
     try {
       const res = await fetch("https://api.anthropic.com/v1/messages", {
         method:"POST",
@@ -122,133 +134,154 @@ export default function IronOS() {
         body:JSON.stringify({model:"claude-sonnet-4-6",max_tokens:1000,system:SYSTEM_PROMPT,messages:updated})
       });
       const data = await res.json();
-      const reply = data.content?.map(b=>b.text||"").join("")||"Error.";
-      setMessages(prev=>[...prev,{role:"assistant",content:reply}]);
-    } catch(e) {
-      setMessages(prev=>[...prev,{role:"assistant",content:"Connection error. Try again."}]);
-    }
+      setMessages(prev=>[...prev,{role:"assistant",content:data.content?.map(b=>b.text||"").join("")||"Error."}]);
+    } catch(e) { setMessages(prev=>[...prev,{role:"assistant",content:"Connection error."}]); }
     setLoading(false);
   };
 
-  const newSession = () => {
-    const next = sessionCount + 1;
-    setMessages([]);
-    setSessionCount(next);
-    localStorage.setItem("ironos:session", String(next));
-    localStorage.setItem("ironos:chat", JSON.stringify([]));
-  };
-
-  const handleKey = (e) => {
-    if (e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();}
-  };
-
-  const addLead = () => {
+  const addLead = async () => {
     if (!newLead.name.trim()) return;
-    setLeads(prev=>[{...newLead,id:Date.now(),status:"pending",createdAt:new Date().toLocaleDateString("de-DE")},...prev]);
-    setNewLead({name:"",company:"",contact:"",notes:""});
+    const lead = {...newLead, status:"pending"};
+    const res = await insertLead(lead);
+    if (res?.[0]) setLeads(prev=>[res[0],...prev]);
+    setNewLead({name:"",company:"",contact:"",notes:"",followup:""});
   };
 
-  const statusCounts = {
-    pending: leads.filter(l=>l.status==="pending").length,
-    accepted: leads.filter(l=>l.status==="accepted").length,
-    failed: leads.filter(l=>l.status==="failed").length,
+  const setStatus = async (id, status) => {
+    await updateLead(id, {status});
+    setLeads(prev=>prev.map(l=>l.id===id?{...l,status}:l));
   };
 
-  const s = { // shared styles
-    container: {minHeight:"100vh",display:"flex",flexDirection:"column",background:"#0d0d0d",fontFamily:"'SF Mono','Fira Code',monospace"},
-    header: {padding:"12px 20px",display:"flex",alignItems:"center",justifyContent:"space-between",borderBottom:"1px solid rgba(0,212,170,0.15)",background:"#111"},
-    input: {background:"rgba(255,255,255,0.05)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:6,padding:"8px 10px",color:"#e8e8e8",fontSize:12,fontFamily:"inherit",outline:"none"},
+  const removeLead = async (id) => {
+    await deleteLead(id);
+    setLeads(prev=>prev.filter(l=>l.id!==id));
   };
+
+  const filteredLeads = leads.filter(l => {
+    const matchSearch = l.name?.toLowerCase().includes(search.toLowerCase()) || l.company?.toLowerCase().includes(search.toLowerCase());
+    const matchStatus = filterStatus==="all" || l.status===filterStatus;
+    return matchSearch && matchStatus;
+  });
+
+  const statusCounts = { pending:leads.filter(l=>l.status==="pending").length, accepted:leads.filter(l=>l.status==="accepted").length, failed:leads.filter(l=>l.status==="failed").length };
+
+  const inp = {background:"rgba(255,255,255,0.05)",border:"1px solid rgba(255,255,255,0.12)",borderRadius:8,padding:"12px 14px",color:"#e8e8e8",fontSize:14,fontFamily:"inherit",outline:"none",width:"100%",boxSizing:"border-box"};
 
   return (
-    <div style={s.container}>
+    <div style={{minHeight:"100vh",display:"flex",flexDirection:"column",background:"#0d0d0d",fontFamily:"'SF Mono','Fira Code',monospace",maxWidth:680,margin:"0 auto"}}>
+
       {/* Header */}
-      <div style={s.header}>
-        <div style={{display:"flex",alignItems:"center",gap:10}}>
-          <div style={{width:8,height:8,borderRadius:"50%",background:"#00d4aa",boxShadow:"0 0 8px #00d4aa"}}/>
-          <span style={{color:"#00d4aa",fontWeight:700,fontSize:14,letterSpacing:2}}>IRON OS</span>
-          <span style={{color:"rgba(255,255,255,0.2)",fontSize:11,marginLeft:4}}>v2.0 · SESSION {sessionCount}</span>
+      <div style={{padding:"14px 16px",display:"flex",alignItems:"center",justifyContent:"space-between",borderBottom:"1px solid rgba(0,212,170,0.15)",background:"#111",position:"sticky",top:0,zIndex:10}}>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <div style={{width:9,height:9,borderRadius:"50%",background:"#00d4aa",boxShadow:"0 0 8px #00d4aa"}}/>
+          <span style={{color:"#00d4aa",fontWeight:700,fontSize:15,letterSpacing:2}}>IRON OS</span>
+          <span style={{color:"rgba(255,255,255,0.2)",fontSize:10}}>v3.0</span>
         </div>
         <div style={{display:"flex",gap:6}}>
           {["CHAT","LEADS"].map(t=>(
-            <button key={t} onClick={()=>setTab(t)} style={{background:tab===t?"rgba(0,212,170,0.15)":"transparent",border:`1px solid ${tab===t?"rgba(0,212,170,0.5)":"rgba(255,255,255,0.1)"}`,color:tab===t?"#00d4aa":"rgba(255,255,255,0.4)",padding:"4px 10px",borderRadius:6,fontSize:11,cursor:"pointer",letterSpacing:1}}>{t}</button>
+            <button key={t} onClick={()=>setTab(t)} style={{background:tab===t?"rgba(0,212,170,0.15)":"transparent",border:`1px solid ${tab===t?"rgba(0,212,170,0.5)":"rgba(255,255,255,0.12)"}`,color:tab===t?"#00d4aa":"rgba(255,255,255,0.4)",padding:"6px 14px",borderRadius:8,fontSize:12,cursor:"pointer",letterSpacing:1}}>{t}</button>
           ))}
-          <button onClick={()=>setShowKeyInput(v=>!v)} style={{background:"transparent",border:"1px solid rgba(255,255,255,0.1)",color:apiKey?"rgba(0,212,170,0.5)":"rgba(255,100,100,0.5)",padding:"4px 10px",borderRadius:6,fontSize:11,cursor:"pointer"}}>KEY</button>
-          {tab==="CHAT"&&<button onClick={newSession} style={{background:"transparent",border:"1px solid rgba(255,255,255,0.1)",color:"rgba(255,255,255,0.3)",padding:"4px 10px",borderRadius:6,fontSize:11,cursor:"pointer"}}>NEW</button>}
+          <button onClick={()=>setShowKey(v=>!v)} style={{background:"transparent",border:`1px solid ${apiKey?"rgba(0,212,170,0.3)":"rgba(255,100,100,0.4)"}`,color:apiKey?"rgba(0,212,170,0.6)":"rgba(255,100,100,0.6)",padding:"6px 12px",borderRadius:8,fontSize:12,cursor:"pointer"}}>KEY</button>
         </div>
       </div>
 
-      {/* API Key Input */}
-      {showKeyInput && (
-        <div style={{padding:"12px 20px",background:"rgba(0,212,170,0.05)",borderBottom:"1px solid rgba(0,212,170,0.15)",display:"flex",gap:8}}>
-          <input defaultValue={apiKey} id="keyinput" placeholder="sk-ant-..." style={{...s.input,flex:1}}/>
-          <button onClick={()=>saveKey(document.getElementById("keyinput").value.trim())} style={{background:"#00d4aa",border:"none",borderRadius:6,padding:"8px 16px",color:"#0d0d0d",fontWeight:700,fontSize:11,cursor:"pointer"}}>SAVE</button>
+      {/* Key Input */}
+      {showKey && (
+        <div style={{padding:"12px 16px",background:"rgba(0,212,170,0.05)",borderBottom:"1px solid rgba(0,212,170,0.15)",display:"flex",gap:8}}>
+          <input defaultValue={apiKey} id="keyinput" placeholder="sk-ant-..." style={{...inp,flex:1}}/>
+          <button onClick={()=>saveKey(document.getElementById("keyinput").value.trim())} style={{background:"#00d4aa",border:"none",borderRadius:8,padding:"12px 18px",color:"#0d0d0d",fontWeight:700,fontSize:12,cursor:"pointer",whiteSpace:"nowrap"}}>SAVE</button>
         </div>
       )}
 
       {/* CHAT */}
       {tab==="CHAT" && <>
-        <div style={{flex:1,overflowY:"auto",padding:"16px 0"}}>
-          {messages.length===0&&(
+        <div style={{flex:1,overflowY:"auto",padding:"12px 0"}}>
+          {messages.length===0 && (
             <div style={{textAlign:"center",padding:"80px 20px",color:"rgba(255,255,255,0.2)"}}>
-              <div style={{fontSize:36,marginBottom:12,letterSpacing:4,color:"rgba(0,212,170,0.4)"}}>IRON</div>
+              <div style={{fontSize:40,marginBottom:12,letterSpacing:4,color:"rgba(0,212,170,0.4)"}}>IRON</div>
               <div style={{fontSize:11,letterSpacing:2}}>BUSINESS INTELLIGENCE · SALES SYSTEM</div>
-              {!apiKey&&<div style={{marginTop:20,fontSize:12,color:"rgba(255,100,100,0.4)"}}>API Key fehlt — klick KEY oben rechts</div>}
+              {!apiKey && <div style={{marginTop:16,fontSize:12,color:"rgba(255,100,100,0.4)"}}>API Key fehlt — klick KEY oben rechts</div>}
             </div>
           )}
           {messages.map((m,i)=>(
-            <div key={i} style={{padding:"10px 20px",marginBottom:4,background:m.role==="user"?"rgba(0,212,170,0.06)":"transparent",borderLeft:m.role==="user"?"2px solid rgba(0,212,170,0.4)":"none"}}>
+            <div key={i} style={{padding:"12px 16px",marginBottom:2,background:m.role==="user"?"rgba(0,212,170,0.06)":"transparent",borderLeft:m.role==="user"?"3px solid rgba(0,212,170,0.4)":"none"}}>
               <div style={{fontSize:10,letterSpacing:2,color:m.role==="user"?"rgba(0,212,170,0.6)":"rgba(255,255,255,0.25)",marginBottom:6,fontWeight:600}}>{m.role==="user"?"YOU":"IRON OS"}</div>
-              {m.role==="user"?<div style={{color:"#e8e8e8",fontSize:13,lineHeight:1.6}}>{m.content}</div>:<div>{formatMsg(m.content)}</div>}
+              {m.role==="user"?<div style={{color:"#e8e8e8",fontSize:14,lineHeight:1.6}}>{m.content}</div>:<div>{formatMsg(m.content)}</div>}
             </div>
           ))}
-          {loading&&<div style={{padding:"0 20px"}}><div style={{fontSize:10,letterSpacing:2,color:"rgba(255,255,255,0.25)",marginBottom:4,fontWeight:600}}>IRON OS</div><TypingIndicator/></div>}
+          {loading && <div style={{padding:"0 16px"}}><div style={{fontSize:10,letterSpacing:2,color:"rgba(255,255,255,0.25)",marginBottom:4,fontWeight:600}}>IRON OS</div><TypingIndicator/></div>}
           <div ref={bottomRef}/>
         </div>
-        <div style={{padding:"12px 16px",borderTop:"1px solid rgba(0,212,170,0.15)",background:"#111",display:"flex",gap:10,alignItems:"flex-end"}}>
-          <textarea value={input} onChange={e=>setInput(e.target.value)} onKeyDown={handleKey} placeholder="Ask IRON OS..." rows={1} style={{flex:1,background:"rgba(255,255,255,0.04)",border:"1px solid rgba(0,212,170,0.2)",borderRadius:8,padding:"10px 14px",color:"#e8e8e8",fontSize:13,fontFamily:"inherit",resize:"none",outline:"none",lineHeight:1.5,minHeight:40,maxHeight:120}}/>
-          <button onClick={send} disabled={loading||!input.trim()} style={{background:loading||!input.trim()?"rgba(0,212,170,0.1)":"#00d4aa",border:"none",borderRadius:8,padding:"10px 18px",color:loading||!input.trim()?"rgba(0,212,170,0.3)":"#0d0d0d",fontWeight:700,fontSize:12,cursor:loading||!input.trim()?"not-allowed":"pointer",letterSpacing:1,height:40}}>SEND</button>
+        <div style={{padding:"12px 16px",borderTop:"1px solid rgba(0,212,170,0.15)",background:"#111",display:"flex",gap:10,alignItems:"flex-end",position:"sticky",bottom:0}}>
+          <textarea value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();}}} placeholder="Ask IRON OS..." rows={2} style={{flex:1,background:"rgba(255,255,255,0.04)",border:"1px solid rgba(0,212,170,0.2)",borderRadius:10,padding:"12px 14px",color:"#e8e8e8",fontSize:14,fontFamily:"inherit",resize:"none",outline:"none",lineHeight:1.5}}/>
+          <button onClick={send} disabled={loading||!input.trim()} style={{background:loading||!input.trim()?"rgba(0,212,170,0.1)":"#00d4aa",border:"none",borderRadius:10,padding:"14px 18px",color:loading||!input.trim()?"rgba(0,212,170,0.3)":"#0d0d0d",fontWeight:700,fontSize:13,cursor:loading||!input.trim()?"not-allowed":"pointer",letterSpacing:1}}>↑</button>
         </div>
       </>}
 
       {/* LEADS */}
-      {tab==="LEADS"&&(
+      {tab==="LEADS" && (
         <div style={{flex:1,overflowY:"auto",padding:16}}>
+
+          {/* Stats */}
           <div style={{display:"flex",gap:8,marginBottom:16}}>
-            {STATUSES.map(s2=>(
-              <div key={s2} style={{flex:1,background:"rgba(255,255,255,0.04)",border:`1px solid ${STATUS_COLORS[s2]}33`,borderRadius:8,padding:"10px 12px",textAlign:"center"}}>
-                <div style={{fontSize:20,fontWeight:700,color:STATUS_COLORS[s2]}}>{statusCounts[s2]}</div>
-                <div style={{fontSize:10,letterSpacing:1,color:"rgba(255,255,255,0.3)",marginTop:2}}>{s2.toUpperCase()}</div>
+            {STATUSES.map(s=>(
+              <div key={s} onClick={()=>setFilterStatus(filterStatus===s?"all":s)} style={{flex:1,background:filterStatus===s?`${STATUS_COLORS[s]}18`:"rgba(255,255,255,0.04)",border:`1px solid ${filterStatus===s?STATUS_COLORS[s]:STATUS_COLORS[s]+"33"}`,borderRadius:10,padding:"12px 8px",textAlign:"center",cursor:"pointer"}}>
+                <div style={{fontSize:22,fontWeight:700,color:STATUS_COLORS[s]}}>{statusCounts[s]}</div>
+                <div style={{fontSize:10,letterSpacing:1,color:"rgba(255,255,255,0.3)",marginTop:2}}>{s.toUpperCase()}</div>
               </div>
             ))}
           </div>
-          <div style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(0,212,170,0.15)",borderRadius:8,padding:12,marginBottom:16}}>
-            <div style={{fontSize:10,letterSpacing:2,color:"rgba(0,212,170,0.6)",marginBottom:10,fontWeight:600}}>NEW LEAD</div>
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
-              {[["name","Name *"],["company","Company"],["contact","Contact"],["notes","Notes"]].map(([k,ph])=>(
-                <input key={k} value={newLead[k]} onChange={e=>setNewLead(p=>({...p,[k]:e.target.value}))} placeholder={ph} style={{background:"rgba(255,255,255,0.05)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:6,padding:"8px 10px",color:"#e8e8e8",fontSize:12,fontFamily:"inherit",outline:"none",gridColumn:k==="notes"?"1/-1":"auto"}}/>
-              ))}
+
+          {/* Search */}
+          <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="🔍  Search leads..." style={{...inp,marginBottom:12,fontSize:13}}/>
+
+          {/* New Lead */}
+          <div style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(0,212,170,0.15)",borderRadius:10,padding:14,marginBottom:16}}>
+            <div style={{fontSize:10,letterSpacing:2,color:"rgba(0,212,170,0.6)",marginBottom:12,fontWeight:600}}>NEW LEAD</div>
+            <div style={{display:"flex",flexDirection:"column",gap:8,marginBottom:10}}>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                <input value={newLead.name} onChange={e=>setNewLead(p=>({...p,name:e.target.value}))} placeholder="Name *" style={inp}/>
+                <input value={newLead.company} onChange={e=>setNewLead(p=>({...p,company:e.target.value}))} placeholder="Company" style={inp}/>
+              </div>
+              <input value={newLead.contact} onChange={e=>setNewLead(p=>({...p,contact:e.target.value}))} placeholder="WhatsApp / Email" style={inp}/>
+              <input value={newLead.notes} onChange={e=>setNewLead(p=>({...p,notes:e.target.value}))} placeholder="Notes" style={inp}/>
+              <input value={newLead.followup} onChange={e=>setNewLead(p=>({...p,followup:e.target.value}))} placeholder="Follow-up date (e.g. 25.06.2026)" style={inp}/>
             </div>
-            <button onClick={addLead} disabled={!newLead.name.trim()} style={{background:newLead.name.trim()?"#00d4aa":"rgba(0,212,170,0.1)",border:"none",borderRadius:6,padding:"8px 20px",color:newLead.name.trim()?"#0d0d0d":"rgba(0,212,170,0.3)",fontWeight:700,fontSize:11,cursor:newLead.name.trim()?"pointer":"not-allowed",letterSpacing:1}}>ADD LEAD</button>
+            <button onClick={addLead} disabled={!newLead.name.trim()} style={{background:newLead.name.trim()?"#00d4aa":"rgba(0,212,170,0.1)",border:"none",borderRadius:8,padding:"12px 24px",color:newLead.name.trim()?"#0d0d0d":"rgba(0,212,170,0.3)",fontWeight:700,fontSize:13,cursor:newLead.name.trim()?"pointer":"not-allowed",letterSpacing:1,width:"100%"}}>+ ADD LEAD</button>
           </div>
-          {leads.length===0&&<div style={{textAlign:"center",padding:40,color:"rgba(255,255,255,0.15)",fontSize:12}}>No leads yet.</div>}
-          {leads.map(lead=>(
-            <div key={lead.id} style={{background:"rgba(255,255,255,0.03)",border:`1px solid ${STATUS_COLORS[lead.status]}33`,borderRadius:8,padding:12,marginBottom:8,opacity:lead.status==="failed"?0.6:1}}>
-              <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",marginBottom:6}}>
+
+          {/* Lead List */}
+          {leadsLoading && <div style={{textAlign:"center",padding:30,color:"rgba(255,255,255,0.2)",fontSize:12}}>Loading leads...</div>}
+          {!leadsLoading && filteredLeads.length===0 && <div style={{textAlign:"center",padding:40,color:"rgba(255,255,255,0.15)",fontSize:12}}>No leads found.</div>}
+          {filteredLeads.map(lead=>(
+            <div key={lead.id} style={{background:"rgba(255,255,255,0.03)",border:`1px solid ${STATUS_COLORS[lead.status]||"#888"}33`,borderRadius:10,padding:14,marginBottom:10,opacity:lead.status==="failed"?0.6:1}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
                 <div>
-                  <span style={{color:"#e8e8e8",fontWeight:600,fontSize:13}}>{lead.name}</span>
-                  {lead.company&&<span style={{color:"rgba(255,255,255,0.3)",fontSize:12,marginLeft:8}}>{lead.company}</span>}
+                  <div style={{color:"#e8e8e8",fontWeight:600,fontSize:15}}>{lead.name}</div>
+                  {lead.company && <div style={{color:"rgba(255,255,255,0.35)",fontSize:12,marginTop:2}}>{lead.company}</div>}
                 </div>
-                <div style={{display:"flex",gap:4}}>
-                  <div style={{background:`${STATUS_COLORS[lead.status]}22`,border:`1px solid ${STATUS_COLORS[lead.status]}55`,borderRadius:4,padding:"2px 8px",fontSize:10,color:STATUS_COLORS[lead.status],letterSpacing:1}}>{lead.status.toUpperCase()}</div>
-                  <button onClick={()=>setLeads(p=>p.filter(l=>l.id!==lead.id))} style={{background:"transparent",border:"none",color:"rgba(255,255,255,0.2)",cursor:"pointer",fontSize:14,padding:"0 4px"}}>×</button>
+                <div style={{display:"flex",gap:6,alignItems:"center"}}>
+                  <div style={{background:`${STATUS_COLORS[lead.status]}22`,border:`1px solid ${STATUS_COLORS[lead.status]}55`,borderRadius:6,padding:"3px 10px",fontSize:10,color:STATUS_COLORS[lead.status],letterSpacing:1}}>{(lead.status||"").toUpperCase()}</div>
+                  <button onClick={()=>removeLead(lead.id)} style={{background:"transparent",border:"none",color:"rgba(255,255,255,0.2)",cursor:"pointer",fontSize:18,padding:"0 4px",lineHeight:1}}>×</button>
                 </div>
               </div>
-              {lead.contact&&<div style={{fontSize:11,color:"rgba(255,255,255,0.3)",marginBottom:4}}>{lead.contact}</div>}
-              {lead.notes&&<div style={{fontSize:11,color:"rgba(255,255,255,0.4)",marginBottom:8,fontStyle:"italic"}}>{lead.notes}</div>}
-              <div style={{display:"flex",gap:6}}>
-                {STATUSES.map(s2=>(
-                  <button key={s2} onClick={()=>setLeads(p=>p.map(l=>l.id===lead.id?{...l,status:s2}:l))} style={{background:lead.status===s2?`${STATUS_COLORS[s2]}22`:"transparent",border:`1px solid ${lead.status===s2?STATUS_COLORS[s2]:"rgba(255,255,255,0.1)"}`,borderRadius:4,padding:"3px 10px",color:lead.status===s2?STATUS_COLORS[s2]:"rgba(255,255,255,0.25)",fontSize:10,cursor:"pointer",letterSpacing:1}}>{s2.toUpperCase()}</button>
+
+              {lead.contact && (
+                <div style={{display:"flex",gap:8,marginBottom:8}}>
+                  {lead.contact.includes("@")
+                    ? <a href={`mailto:${lead.contact}`} style={{fontSize:12,color:"#00d4aa",textDecoration:"none",background:"rgba(0,212,170,0.08)",padding:"5px 12px",borderRadius:6}}>✉ Email</a>
+                    : <a href={`https://wa.me/${lead.contact.replace(/\D/g,"")}`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#25d366",textDecoration:"none",background:"rgba(37,211,102,0.08)",padding:"5px 12px",borderRadius:6}}>💬 WhatsApp</a>
+                  }
+                </div>
+              )}
+
+              {lead.notes && <div style={{fontSize:12,color:"rgba(255,255,255,0.4)",marginBottom:6,fontStyle:"italic"}}>{lead.notes}</div>}
+              {lead.followup && <div style={{fontSize:11,color:"#f5a623",marginBottom:8}}>📅 Follow-up: {lead.followup}</div>}
+
+              {/* Status Buttons */}
+              <div style={{display:"flex",gap:6,marginTop:4}}>
+                {STATUSES.map(s=>(
+                  <button key={s} onClick={()=>setStatus(lead.id,s)} style={{flex:1,background:lead.status===s?`${STATUS_COLORS[s]}22`:"transparent",border:`1px solid ${lead.status===s?STATUS_COLORS[s]:"rgba(255,255,255,0.1)"}`,borderRadius:6,padding:"8px 4px",color:lead.status===s?STATUS_COLORS[s]:"rgba(255,255,255,0.25)",fontSize:11,cursor:"pointer",letterSpacing:1}}>{s.toUpperCase()}</button>
                 ))}
               </div>
             </div>
