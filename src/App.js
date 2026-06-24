@@ -1,9 +1,9 @@
 import { useState, useRef, useEffect } from "react";
 
 // ─── CONFIG ───────────────────────────────────────────────
-const SUPABASE_URL = "DEINE_SUPABASE_URL";
-const SUPABASE_KEY = "DEIN_SUPABASE_ANON_KEY";
 
+const SUPABASE_URL = "https://roewtcijcfpjcuvzmxzg.supabase.co";
+const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJvZXd0Y2lqY2ZwamN1dnpteHpnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODIyMzU2MTgsImV4cCI6MjA5NzgxMTYxOH0.SOBiDyosQ5mSdvKlX5RGVNYqj6i3qHxwc9FyVxxLblg";
 const SYSTEM_PROMPT = `You are "IRON OS", the operating system and business intelligence layer for the company "Iron Development".
 
 Iron Development is a web development and automation agency focusing on small businesses in South Africa that currently do not use modern websites or digital systems.
